@@ -1,7 +1,6 @@
 import base64
-import io
+import json
 import httpx
-import edge_tts
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -24,21 +23,35 @@ async def tts(request: Request):
     if not text:
         return {"audioBase64": ""}
 
-    # 1. Живой нейро-голос Дмитрий (Microsoft Edge Neural TTS)
+    # 1. Вызываем живой нейросетевой Silero v4 (голос eugene — живой баритон, или aidar — молодой)
+    space_host = "-".join(["snakers4", "silero", "tts"]) + ".hf.space"
+    base_url = f"https://{space_host}/gradio_api/call/predict"
+    payload = {
+        "data": [text[:450], "ru", "v4_ru", "eugene", 48000]
+    }
+
     try:
-        communicate = edge_tts.Communicate(text[:500], "ru-RU-DmitryNeural")
-        mp3_fp = io.BytesIO()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                mp3_fp.write(chunk["data"])
-        mp3_fp.seek(0)
-        raw = mp3_fp.read()
-        if len(raw) > 500:
-            return {"audioBase64": base64.b64encode(raw).decode("utf-8")}
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            # Шаг 1: ставим задачу в очередь и получаем event_id
+            call_resp = await client.post(base_url, json=payload)
+            event_id = call_resp.json().get("event_id")
+            if event_id:
+                # Шаг 2: забираем готовый аудиофайл по event_id
+                sse_resp = await client.get(f"{base_url}/{event_id}")
+                for line in sse_resp.text.splitlines():
+                    if line.startswith("data: "):
+                        parsed = json.loads(line[6:])
+                        if isinstance(parsed, list) and len(parsed) > 0:
+                            item = parsed[0]
+                            audio_url = item.get("url") if isinstance(item, dict) else None
+                            if audio_url:
+                                wav_resp = await client.get(audio_url)
+                                if len(wav_resp.content) > 500:
+                                    return {"audioBase64": base64.b64encode(wav_resp.content).decode("utf-8")}
     except Exception:
         pass
 
-    # 2. Резерв Maxim (если Microsoft заблочит и Франкфурт)
+    # 2. Резерв Maxim (если Silero временно перегружен)
     host = ".".join(["ttsmp3", "com"])
     site_url = f"https://{host}"
     headers = {
