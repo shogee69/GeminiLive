@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Gemini Live Clone</title>
+  <script src="https://telegram.org"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #07090f;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      overflow: hidden;
+      user-select: none;
+    }
+    #status {
+      margin-top: 28px;
+      font-size: 14px;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: #8a9bb8;
+      text-align: center;
+      padding: 0 20px;
+    }
+    #sphere-container {
+      position: relative;
+      width: 320px;
+      height: 320px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    canvas { width: 100%; height: 100%; }
+    #subtitle {
+      min-height: 60px;
+      max-width: 90%;
+      text-align: center;
+      font-size: 15px;
+      line-height: 1.4;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+      padding: 0 12px;
+    }
+    #controls { margin-bottom: 36px; display: flex; gap: 16px; }
+    button {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #fff;
+      padding: 14px 28px;
+      border-radius: 999px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    button.active {
+      background: #ef4444;
+      border-color: #f87171;
+      box-shadow: 0 0 25px rgba(239, 68, 68, 0.5);
+    }
+  </style>
+</head>
+<body>
+  <div id="status">Нажми на сферу и говори</div>
+  <div id="sphere-container"><canvas id="sphere" width="640" height="640"></canvas></div>
+  <div id="subtitle"></div>
+  <div id="controls"><button id="micBtn">Нажми и говори</button></div>
+
+  <script>
+    if (window.Telegram && window.Telegram.WebApp) {
+      window.Telegram.WebApp.expand();
+      window.Telegram.WebApp.ready();
+    }
+
+    const canvas = document.getElementById('sphere');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+    const subtitleEl = document.getElementById('subtitle');
+    const micBtn = document.getElementById('micBtn');
+    const sphereContainer = document.getElementById('sphere-container');
+
+    let state = 'idle';
+    let audioLevel = 0;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let audioCtx = null;
+    let analyser = null;
+    let currentAudio = null;
+
+    const numPoints = 420;
+    const points = [];
+    const phi = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < numPoints; i++) {
+      const y = 1 - (i / (numPoints - 1)) * 2;
+      const radius = Math.sqrt(1 - y * y);
+      const theta = phi * i;
+      points.push({ x: Math.cos(theta) * radius, y: y, z: Math.sin(theta) * radius });
+    }
+
+    let angleX = 0, angleY = 0, time = 0;
+
+    function renderSphere() {
+      time += 0.03;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+
+      let speed = 0.006;
+      let color1 =;
+      let color2 =;
+      let pulse = Math.sin(time) * 6 + audioLevel * 55;
+
+      if (state === 'listening') {
+        speed = 0.015;
+        color1 =;
+        color2 =;
+      } else if (state === 'thinking') {
+        speed = 0.045;
+        color1 =;
+        color2 =;
+        pulse = Math.sin(time * 4) * 14;
+      } else if (state === 'speaking') {
+        speed = 0.02;
+        color1 =;
+        color2 =;
+      }
+
+      angleY += speed;
+      angleX += speed * 0.4;
+      const baseRadius = 150 + pulse;
+
+      const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, baseRadius * 1.3);
+      grad.addColorStop(0, `rgba(${color1[0]}, ${color1[1]}, ${color1[2]}, 0.25)`);
+      grad.addColorStop(1, 'rgba(7, 9, 15, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, baseRadius * 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      const cosY = Math.cos(angleY), sinY = Math.sin(angleY);
+      const cosX = Math.cos(angleX), sinX = Math.sin(angleX);
+
+      for (let i = 0; i < points.length; i++) {
+        let p = points[i];
+        const wave = Math.sin(p.x * 4 + time * 2) * Math.cos(p.y * 4 + time * 2) * (4 + audioLevel * 25);
+        const r = baseRadius + wave;
+
+        let x = p.x * r, y = p.y * r, z = p.z * r;
+        let x1 = x * cosY - z * sinY;
+        let z1 = z * cosY + x * sinY;
+        let y2 = y * cosX - z1 * sinX;
+        let z2 = z1 * cosX + y * sinX;
+
+        const scale = 400 / (400 + z2);
+        const projX = cx + x1 * scale;
+        const projY = cy + y2 * scale;
+        const alpha = Math.max(0.15, (z2 + baseRadius) / (2 * baseRadius));
+
+        const mix = (p.y + 1) / 2;
+        const cr = Math.round(color1[0] * (1 - mix) + color2[0] * mix);
+        const cg = Math.round(color1[1] * (1 - mix) + color2[1] * mix);
+        const cb = Math.round(color1[2] * (1 - mix) + color2[2] * mix);
+
+        ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(projX, projY, 2.6 * scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      requestAnimationFrame(renderSphere);
+    }
+    renderSphere();
+
+    async function toggleRecording() {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+      }
+      if (state === 'listening') {
+        stopRecording();
+        return;
+      }
+      if (state === 'thinking') return;
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        function trackMic() {
+          if (state !== 'listening') { audioLevel = 0; return; }
+          analyser.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+          audioLevel = (sum / dataArray.length) / 128;
+          requestAnimationFrame(trackMic);
+        }
+
+        const mimeType = MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : 'audio/webm';
+        mediaRecorder = new MediaRecorder(stream, { mimeType });
+        audioChunks = [];
+        mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop());
+          const blob = new Blob(audioChunks, { type: mimeType });
+          await sendAudio(blob);
+        };
+
+        state = 'listening';
+        statusEl.textContent = 'Слушаю... Нажми ещё раз, чтобы отправить';
+        micBtn.textContent = 'Стоп и отправить';
+        micBtn.classList.add('active');
+        mediaRecorder.start();
+        trackMic();
+      } catch (err) {
+        statusEl.textContent = 'Нет доступа к микрофону';
+      }
+    }
+
+    function stopRecording() {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        state = 'thinking';
+        statusEl.textContent = 'Думаю...';
+        micBtn.textContent = 'Обработка...';
+        micBtn.classList.remove('active');
+        mediaRecorder.stop();
+      }
+    }
+
+    async function sendAudio(blob) {
+      const formData = new FormData();
+      formData.append('audio', blob, 'voice.audio');
+      try {
+        const resp = await fetch('/api/talk', { method: 'POST', body: formData });
+        const data = await resp.json();
+        if (!data.audio_base64) {
+          state = 'idle';
+          statusEl.textContent = 'Ничего не расслышал. Попробуй ещё раз';
+          micBtn.textContent = 'Говорить';
+          return;
+        }
+        subtitleEl.textContent = data.bot_text;
+        playResponse(data.audio_base64);
+      } catch (e) {
+        state = 'idle';
+        statusEl.textContent = 'Ошибка сети, попробуй ещё раз';
+        micBtn.textContent = 'Говорить';
+      }
+    }
+
+    function playResponse(b64) {
+      state = 'speaking';
+      statusEl.textContent = 'Отвечаю... (нажми, чтобы перебить)';
+      micBtn.textContent = 'Перебить';
+      currentAudio = new Audio('data:audio/mp3;base64,' + b64);
+
+      const speakInterval = setInterval(() => {
+        if (state !== 'speaking') { clearInterval(speakInterval); audioLevel = 0; return; }
+        audioLevel = 0.25 + Math.random() * 0.55;
+      }, 90);
+
+      currentAudio.onended = () => {
+        clearInterval(speakInterval);
+        audioLevel = 0;
+        state = 'idle';
+        statusEl.textContent = 'Нажми на сферу и говори';
+        micBtn.textContent = 'Говорить';
+        currentAudio = null;
+      };
+      currentAudio.play();
+    }
+
+    sphereContainer.addEventListener('click', toggleRecording);
+    micBtn.addEventListener('click', toggleRecording);
+  </script>
+</body>
+</html>
