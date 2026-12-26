@@ -1,5 +1,7 @@
 import base64
+import io
 import httpx
+import edge_tts
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -22,20 +24,21 @@ async def tts(request: Request):
     if not text:
         return {"audioBase64": ""}
 
-    # 1. Пробуем живой нейро-голос Fish-Speech / Edge-TTS через активный зеркальный шлюз
+    # 1. Живой нейро-голос Дмитрий (Microsoft Edge Neural TTS)
     try:
-        mirror_host = ".".join(["edge-tts", "deno", "dev"])
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            r = await client.post(
-                f"https://{mirror_host}/v1/audio/speech",
-                json={"input": text[:450], "voice": "ru-RU-DmitryNeural"},
-            )
-            if r.status_code == 200 and len(r.content) > 500:
-                return {"audioBase64": base64.b64encode(r.content).decode("utf-8")}
+        communicate = edge_tts.Communicate(text[:500], "ru-RU-DmitryNeural")
+        mp3_fp = io.BytesIO()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                mp3_fp.write(chunk["data"])
+        mp3_fp.seek(0)
+        raw = mp3_fp.read()
+        if len(raw) > 500:
+            return {"audioBase64": base64.b64encode(raw).decode("utf-8")}
     except Exception:
         pass
 
-    # 2. Железобетонный резерв через пробитый шлюз
+    # 2. Резерв Maxim (если Microsoft заблочит и Франкфурт)
     host = ".".join(["ttsmp3", "com"])
     site_url = f"https://{host}"
     headers = {
@@ -44,7 +47,6 @@ async def tts(request: Request):
         "Referer": site_url + "/",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     }
-
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
@@ -52,8 +54,7 @@ async def tts(request: Request):
                 data={"msg": text[:450], "lang": "Maxim", "source": "ttsmp3"},
                 headers=headers,
             )
-            res_json = resp.json()
-            mp3_url = res_json.get("URL")
+            mp3_url = resp.json().get("URL")
             if mp3_url:
                 audio_resp = await client.get(mp3_url, headers={"Referer": site_url + "/"})
                 return {"audioBase64": base64.b64encode(audio_resp.content).decode("utf-8")}
