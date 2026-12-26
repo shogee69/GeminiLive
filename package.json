@@ -1,0 +1,7 @@
+{
+  "name": "shogee-tts",
+  "version": "1.0.0",
+  "dependencies": {
+    "msedge-tts": "^1.0.8"
+  }
+}
