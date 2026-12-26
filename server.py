@@ -18,10 +18,9 @@ class TTSRequest(BaseModel):
     text: str = ""
     voice: str = "ru-RU-DmitryNeural"
 
-@app.get("/api/tts")
 @app.post("/api/tts")
-async def tts(req: TTSRequest = None):
-    if not req or not req.text.strip():
+async def tts(req: TTSRequest):
+    if not req.text.strip():
         return {"audioBase64": ""}
     communicate = edge_tts.Communicate(req.text.strip(), req.voice)
     mp3_fp = io.BytesIO()
