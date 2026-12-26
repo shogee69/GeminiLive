@@ -22,10 +22,22 @@ async def tts(request: Request):
     if not text:
         return {"audioBase64": ""}
 
+    # 1. Пробуем живой нейро-голос Fish-Speech / Edge-TTS через активный зеркальный шлюз
+    try:
+        mirror_host = ".".join(["edge-tts", "deno", "dev"])
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                f"https://{mirror_host}/v1/audio/speech",
+                json={"input": text[:450], "voice": "ru-RU-DmitryNeural"},
+            )
+            if r.status_code == 200 and len(r.content) > 500:
+                return {"audioBase64": base64.b64encode(r.content).decode("utf-8")}
+    except Exception:
+        pass
+
+    # 2. Железобетонный резерв через пробитый шлюз
     host = ".".join(["ttsmp3", "com"])
     site_url = f"https://{host}"
-    api_url = f"{site_url}/makemp3_new.php"
-
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
         "Origin": site_url,
@@ -36,17 +48,16 @@ async def tts(request: Request):
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
-                api_url,
+                f"{site_url}/makemp3_new.php",
                 data={"msg": text[:450], "lang": "Maxim", "source": "ttsmp3"},
                 headers=headers,
             )
             res_json = resp.json()
             mp3_url = res_json.get("URL")
-            if not mp3_url:
-                return {"audioBase64": "", "debug": str(res_json)[:100]}
+            if mp3_url:
+                audio_resp = await client.get(mp3_url, headers={"Referer": site_url + "/"})
+                return {"audioBase64": base64.b64encode(audio_resp.content).decode("utf-8")}
+    except Exception:
+        pass
 
-            audio_resp = await client.get(mp3_url, headers={"Referer": site_url + "/"})
-            b64 = base64.b64encode(audio_resp.content).decode("utf-8")
-            return {"audioBase64": b64}
-    except Exception as e:
-        return {"audioBase64": "", "debug": str(e)}
+    return {"audioBase64": ""}
